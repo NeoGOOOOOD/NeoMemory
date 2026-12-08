@@ -109,7 +109,7 @@ flowchart LR
 
 ## 附录 A　复现入口
 
-在包含本报告的仓库版本中，进入项目根目录，以 Python 3.11 或更新版本执行以下命令。运行仅需标准库；本文数据在 Python 3.12 下复核。前两条输出支持追加 `--json` 查看逐次记录。该版本通过 72 项回归测试。业务回放与本报告表 1、表 2 的实现可定位到本仓库的 Git 提交 b91ce2836552。代码采用 GPL-3.0-only。[源码仓库](https://github.com/NeoGOOOOOD/test)
+在包含本报告的仓库版本中，进入项目根目录，以 Python 3.11 或更新版本执行以下命令。运行仅需标准库；本文数据在 Python 3.12 下复核。前两条输出支持追加 `--json` 查看逐次记录。该版本通过 72 项回归测试。业务回放与本报告表 1、表 2 的实现可定位到本仓库的 Git 提交 b91ce2836552。代码采用 GPL-3.0-only。[源码仓库](https://github.com/NeoGOOOOOD/NeoMemory)
 
 ```sh
 python -X utf8 -m robot_memory --evaluate

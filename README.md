@@ -9,7 +9,7 @@
 需要 Git 和 Python 3.11 或更新版本。全部运行依赖来自 Python 标准库，命令行和导入使用模块名 `robot_memory`。默认演示在内存中运行。
 
 ```sh
-git clone https://github.com/NeoGOOOOOD/test.git neomemory
+git clone https://github.com/NeoGOOOOOD/NeoMemory.git neomemory
 cd neomemory
 python -X utf8 -m robot_memory
 ```
