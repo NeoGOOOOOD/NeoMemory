@@ -141,4 +141,24 @@ NAVIGATION = Task("traverse", "通过通道", (
     Step(Segment("cross", (identified, clear), 0.3, "brake"), (at_exit,)),
 ), (("path_changed", "path_clear"), ("tracking_lost", "identified")))
 
-LIBRARY = TaskLibrary((PLACEMENT, NAVIGATION))
+PARCEL_LABEL = Task("parcel_label", "出库贴单", (
+    Step(Segment("apply_label", (Requirement("order_matches", 1, min_sources=2),),
+                 0.2, "pause_labeller"), (Requirement("label_verified", 1),)),
+))
+
+_reservation = Requirement("locker_reserved", 2)
+_inside = Requirement("parcel_inside", 1)
+LOCKER_HANDOFF = Task("locker_handoff", "配送柜交付", (
+    Step(Segment("deposit", (_reservation, Requirement("bay_open", 1)), 0.25, "pause_transfer"),
+         (_inside,)),
+    Step(Segment("confirm_delivery", (_reservation, _inside, Requirement("door_closed", 1)),
+                 0.2, "hold_confirmation"), (Requirement("receipt_saved", 1),)),
+), invalidations=(("reservation_withdrawn", "locker_reserved"),))
+
+_tare = Requirement("tare_g", 1, max_drift=2)
+TEA_PACKING = Task("tea_packing", "茶叶定量分装", (
+    Step(Segment("fill_by_weight", (Requirement("scale_ready", 1), _tare),
+                 0.3, "close_feeder"), (Requirement("net_weight_ok", 1),)),
+), probes=(Probe("tray_swapped", "tare_g", 2),))
+
+LIBRARY = TaskLibrary((PLACEMENT, NAVIGATION, PARCEL_LABEL, LOCKER_HANDOFF, TEA_PACKING))

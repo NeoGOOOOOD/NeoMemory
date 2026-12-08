@@ -32,11 +32,12 @@ class SimulatedDriver:
 
 
 class Scene:
-    def __init__(self, name, instruction, subject, context, store, *, task=None):
+    def __init__(self, name, instruction, subject, context, store, *, task=None, effect_timeout=None):
         self.name = name
         self.subject = subject
         self.driver = SimulatedDriver()
-        self.session = Session(task or LIBRARY.interpret(instruction), subject, context, self.driver, store)
+        self.session = Session(task or LIBRARY.interpret(instruction), subject, context, self.driver,
+                               store, effect_timeout=effect_timeout)
         self.steps = []
 
     def log(self, at, operation, decision):
@@ -44,9 +45,9 @@ class Scene:
                            "reason": decision.reason})
         return decision
 
-    def read(self, at, key, source, *, value=True, estimate=None):
+    def read(self, at, key, source, *, value=True, estimate=None, sample_id=None):
         sample = Observation(self.subject, key, value, at, at, source,
-                             f"{self.name}/{source}/{key}/{at}")
+                             sample_id if sample_id is not None else f"{self.name}/{source}/{key}/{at}")
         decision = self.session.observe(sample, at, estimate=estimate)
         return self.log(at, f"observe {key}", decision)
 
@@ -164,7 +165,16 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--db", default=":memory:", help="将模拟经验保存到指定的演示专用 SQLite 文件")
     mode.add_argument("--evaluate", action="store_true", help="比较三种复核策略的完成率、错误和成本")
+    mode.add_argument("--scenarios", action="store_true", help="回放出库贴单、配送柜交付和茶叶分装")
     args = parser.parse_args(argv)
+    if args.scenarios:
+        from .scenarios import business_scenarios, print_scenarios
+        report = business_scenarios()
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print_scenarios(report)
+        return
     if args.evaluate:
         from .evaluation import evaluate, print_evaluation
         report = evaluate()
