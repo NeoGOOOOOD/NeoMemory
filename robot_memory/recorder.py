@@ -1,6 +1,8 @@
 """Pair measured values around an event to test a constant-value prediction.
 
-Use one recorder per scene/session. Deliver events and measurements in capture
+Use one recorder per scene/session. Inputs to measure() are already adjudicated
+numeric samples. Session resolves conflicting raw reports before calling it.
+Deliver events and measurements in capture
 order on one monotonic clock, or buffer until upstream event watermarks permit
 it. Late messages cannot retroactively correct a previously committed episode.
 Sample IDs must come from independent acquisitions, including across replays.
@@ -15,6 +17,9 @@ import json
 from math import isfinite
 
 from .learning import Episode, ExperienceStore
+
+
+DEFAULT_PAIR_MAX_AGE = 5.0
 
 
 @dataclass(frozen=True)
@@ -38,7 +43,7 @@ def _label(value: str) -> bool:
 
 class Recorder:
     def __init__(self, store: ExperienceStore, scene: str, split: str, skill: str,
-                 context: str, *, max_age: float = 5.0,
+                 context: str, *, rule_scope: str = "", max_age: float = DEFAULT_PAIR_MAX_AGE,
                  execution_lookup: Callable[[str, str, float, float], tuple[bool, str]] | None = None):
         if not all(_label(value) for value in (scene, skill, context)):
             raise ValueError("scene, skill and context must be nonempty strings")
@@ -51,6 +56,7 @@ class Recorder:
         self._split = split
         self._skill = skill
         self._context = context
+        self._rule_scope = rule_scope
         self._max_age = max_age
         self._execution_lookup = execution_lookup
         self._latest: dict[str, _Sample] = {}
@@ -99,6 +105,8 @@ class Recorder:
         if pending is not None and captured_at - pending.at <= self._max_age:
             identity_fields = (self._scene, self._skill, self._context, pending.event,
                                key, pending.before.id, sample_id)
+            if self._rule_scope:
+                identity_fields += (self._rule_scope,)
             encoded = json.dumps(identity_fields, separators=(",", ":")).encode()
             executed, outcome = False, "unknown"
             if self._execution_lookup is not None:
@@ -110,7 +118,7 @@ class Recorder:
                 skill=self._skill, context=self._context, event=pending.event, key=key,
                 before_error=abs(value - pending.before.value), tolerance=pending.tolerance,
                 executed=executed, outcome=outcome, before_sample=pending.before.id,
-                after_sample=sample_id,
+                after_sample=sample_id, rule_scope=self._rule_scope,
             )
             self._store.record(episode)
         # A storage failure leaves the valid interval available for retry.

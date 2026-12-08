@@ -156,7 +156,7 @@ class SessionTests(unittest.TestCase):
             scene.event(idx + 0.1, "occlusion")
             scene.read(idx + 0.3, "pose", "camera", estimate=0.48)
         scene.session.cancel(2)
-        candidate = Candidate("place_bin", "bench", "occlusion", "pose")
+        candidate = Candidate("place_bin", "bench", "occlusion", "pose", scene.session.task.rule_scope)
         with ExperienceStore(":memory:") as store:
             store.record(Episode("old", "other", "holdout", "other", "bench", "occlusion", "pose",
                                  0.06, 0.02, False, "unknown", "old-frame", "batch/camera/pose/1.3"))

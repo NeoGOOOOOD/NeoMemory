@@ -85,14 +85,19 @@ class Assessment:
     evidence: tuple[Observation, ...]
     reason: str
 
-    def target(self) -> float:
-        """Anchor a numeric command to its latest supporting observation."""
+    def target_sample(self) -> Observation:
+        """Select the same supporting acquisition for dispatch and learning."""
         if self.state != "supported":
             raise ValueError("A target needs supported evidence")
         latest = max(self.evidence, key=lambda obs: (obs.captured_at, obs.source, obs.sample_id))
         if latest.estimate is None:
             raise ValueError("A target needs a numeric estimate")
-        return latest.estimate
+        return latest
+
+    def target(self) -> float:
+        sample = self.target_sample()
+        assert sample.estimate is not None
+        return sample.estimate
 
 
 @dataclass
@@ -182,12 +187,20 @@ class WorkingMemory:
 
     def assess(self, subject: str, requirement: Requirement, now: float,
                horizon: float = 0.0, *, captured_after: float | None = None) -> Assessment:
-        """Count supporting acquisitions after an optional exclusive lower bound.
+        """A live decision uses only evidence already received by now."""
+        return self.assess_recorded(subject, requirement, now, received_by=now,
+                                    horizon=horizon, captured_after=captured_after)
 
-        Current contradictions still veto. Source identities span the whole session.
+    def assess_recorded(self, subject: str, requirement: Requirement, now: float, *,
+                        received_by: float, horizon: float = 0.0,
+                        captured_after: float | None = None) -> Assessment:
+        """Assess evidence aged at now, using receipts available by the stated cutoff.
+
+        For retrospective decisions feed capture groups through now into a fresh memory.
         """
         _identifier(subject, "subject")
         _finite(now, "now")
+        _finite(received_by, "received_by")
         _finite(horizon, "horizon")
         if captured_after is not None:
             _finite(captured_after, "captured_after")
@@ -204,7 +217,7 @@ class WorkingMemory:
                   if records[0].captured_at > condition.cutoff]
         fresh = tuple(sorted(
             (obs for records in active for obs in records
-             if obs.received_at <= now and now - obs.captured_at <= requirement.max_age),
+             if obs.received_at <= received_by and 0 <= now - obs.captured_at <= requirement.max_age),
             key=lambda obs: (obs.source, obs.sample_id, obs.value),
         ))
         if not fresh:
@@ -215,7 +228,7 @@ class WorkingMemory:
             return Assessment("refuted", fresh, "a current observation contradicts the condition")
         # A query earlier than a channel's latest receipt cannot reconstruct
         # the displaced report, which might have been a current negative.
-        if any(all(obs.received_at > now for obs in records) for records in active):
+        if any(all(obs.received_at > received_by or obs.captured_at > now for obs in records) for records in active):
             return Assessment("unknown", fresh, "decision predates retained evidence from a source")
         if requirement.max_drift is not None:
             if any(obs.estimate is None for obs in fresh):

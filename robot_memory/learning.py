@@ -36,6 +36,11 @@ class Episode:
     outcome: str
     before_sample: str = ""
     after_sample: str = ""
+    rule_scope: str = ""
+
+    @property
+    def candidate(self) -> "Candidate":
+        return Candidate(self.skill, self.context, self.event, self.key, self.rule_scope)
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,7 @@ class Candidate:
     context: str
     event: str
     key: str
+    rule_scope: str = ""
 
 
 @dataclass(frozen=True)
@@ -61,10 +67,10 @@ class RuleStatus:
     new_counterexample_scenes: int = 0
 
 
-_SCOPE = "skill = ? AND context = ? AND event = ? AND key = ?"
+_SCOPE = "skill = ? AND context = ? AND event = ? AND key = ? AND rule_scope = ?"
 _EPISODE_FIELDS = (
     "id, scene, split, skill, context, event, key, "
-    "before_error, tolerance, executed, outcome, before_sample, after_sample"
+    "before_error, tolerance, executed, outcome, before_sample, after_sample, rule_scope"
 )
 _MIN_SCENES = 2
 
@@ -81,7 +87,8 @@ class ExperienceStore:
                     event TEXT NOT NULL, key TEXT NOT NULL,
                     before_error REAL NOT NULL, tolerance REAL NOT NULL,
                     executed INTEGER NOT NULL, outcome TEXT NOT NULL,
-                    before_sample TEXT NOT NULL, after_sample TEXT NOT NULL
+                    before_sample TEXT NOT NULL, after_sample TEXT NOT NULL,
+                    rule_scope TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS episodes_scope
                     ON episodes(skill, context, event, key, split, scene);
@@ -92,11 +99,18 @@ class ExperienceStore:
                     version INTEGER PRIMARY KEY, skill TEXT NOT NULL,
                     context TEXT NOT NULL, event TEXT NOT NULL, key TEXT NOT NULL,
                     action TEXT NOT NULL CHECK(action IN ('promote', 'rollback')),
-                    evidence_through INTEGER NOT NULL, reason TEXT NOT NULL
+                    evidence_through INTEGER NOT NULL, reason TEXT NOT NULL,
+                    rule_scope TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS rule_scope
                     ON rule_versions(skill, context, event, key, version);
             """)
+            # Old rows keep an unversioned scope. Never assign them to a current skill.
+            with self.batch():
+                for table in ("episodes", "rule_versions"):
+                    columns = self._db.execute(f"PRAGMA table_info({table})").fetchall()
+                    if "rule_scope" not in {column[1] for column in columns}:
+                        self._db.execute(f"ALTER TABLE {table} ADD COLUMN rule_scope TEXT NOT NULL DEFAULT ''")
         except sqlite3.Error:
             self._db.close()
             raise
@@ -165,7 +179,7 @@ class ExperienceStore:
                     raise ValueError("the same sample cannot belong to different scenes")
             self._db.execute(
                 f"INSERT INTO episodes ({_EPISODE_FIELDS}) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values
             )
 
     def review(self, candidate: Candidate) -> Review:
@@ -197,8 +211,8 @@ class ExperienceStore:
     def _append_version(self, candidate: Candidate, action: str, reason: str) -> None:
         self._db.execute(
             """INSERT INTO rule_versions
-               (skill, context, event, key, action, reason, evidence_through)
-               VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) FROM episodes))""",
+               (skill, context, event, key, rule_scope, action, reason, evidence_through)
+               VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) FROM episodes))""",
             (*astuple(candidate), action, reason),
         )
 
@@ -209,13 +223,13 @@ class ExperienceStore:
                 self._append_version(candidate, "promote", review.reason)
             return review
 
-    def active_rules(self, skill: str, context: str, event: str) -> tuple[str, ...]:
+    def active_rules(self, skill: str, context: str, event: str, rule_scope: str = "") -> tuple[str, ...]:
         rows = self._db.execute(
             """SELECT key FROM rule_versions
                WHERE action = 'promote' AND version IN (
                    SELECT MAX(version) FROM rule_versions
-                   WHERE skill = ? AND context = ? AND event = ? GROUP BY key
-               ) ORDER BY key""", (skill, context, event)
+                   WHERE skill = ? AND context = ? AND event = ? AND rule_scope = ? GROUP BY key
+               ) ORDER BY key""", (skill, context, event, rule_scope)
         )
         return tuple(row[0] for row in rows)
 
@@ -236,8 +250,8 @@ class ExperienceStore:
             ).fetchone()
         return RuleStatus(active, self.review(candidate), counterexamples, scenes, contrary_scenes)
 
-    def rollback(self, skill: str, context: str, event: str, key: str) -> bool:
-        candidate = Candidate(skill, context, event, key)
+    def rollback(self, skill: str, context: str, event: str, key: str, rule_scope: str = "") -> bool:
+        candidate = Candidate(skill, context, event, key, rule_scope)
         with self.batch():
             if self._latest_action(candidate) != "promote":
                 return False

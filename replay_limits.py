@@ -11,8 +11,8 @@ from robot_memory.tasks import PLACEMENT, pose, within_reach
 class HandwrittenRule:
     """Supply one fixed answer through the same rule lookup used at task binding."""
 
-    def active_rules(self, skill, context, event):
-        if (skill, context, event) == (PLACEMENT.skill, "mobile_cart", "occlusion"):
+    def active_rules(self, skill, context, event, rule_scope):
+        if (skill, context, event, rule_scope) == (PLACEMENT.skill, "mobile_cart", "occlusion", PLACEMENT.rule_scope):
             return ("pose",)
         return ()
 
@@ -47,7 +47,7 @@ def compare_tied_readings(order):
             run.cancel(0.25)
             episodes = run.consolidate(store, scene, split)
             errors.extend(round(ep.before_error * 1000) for ep in episodes)
-        rule = Candidate(PLACEMENT.skill, "mobile_cart", "occlusion", "pose")
+        rule = Candidate(PLACEMENT.skill, "mobile_cart", "occlusion", "pose", PLACEMENT.rule_scope)
         accepted = store.promote(rule).accepted
     print(f"输入顺序 {order}，现场判断 {states}，入库误差（毫米）{errors}，启用 {accepted}")
 

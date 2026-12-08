@@ -7,6 +7,7 @@ import unittest
 
 from robot_memory.demo import main, run_demo
 from robot_memory.learning import ExperienceStore
+from robot_memory.tasks import PLACEMENT
 
 
 class DemoTests(unittest.TestCase):
@@ -64,8 +65,8 @@ class DemoTests(unittest.TestCase):
             self.assertTrue(all(ep["outcome"] == "unknown" for ep in first["episodes"]))
             self.assertTrue(all(ep["before_sample"] != ep["after_sample"] for ep in first["episodes"]))
             with ExperienceStore(path) as store:
-                self.assertEqual(store.active_rules("place_bin", "mobile_cart", "occlusion"), ("pose",))
-                self.assertEqual(store.active_rules("place_bin", "fixed_cart", "occlusion"), ())
+                self.assertEqual(store.active_rules("place_bin", "mobile_cart", "occlusion", PLACEMENT.rule_scope), ("pose",))
+                self.assertEqual(store.active_rules("place_bin", "fixed_cart", "occlusion", PLACEMENT.rule_scope), ())
 
     def test_json_output_can_be_consumed_without_parsing_console_text(self):
         output = io.StringIO()

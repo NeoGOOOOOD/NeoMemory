@@ -1,15 +1,16 @@
 """Single-task, serialized decision loop. All times are seconds on one clock."""
 
 from dataclasses import dataclass, replace
+from itertools import groupby
 from math import isfinite
 from types import MappingProxyType
 from typing import Mapping, Protocol
 from uuid import uuid4
 
 from .control import Decision, Segment, Supervisor
-from .evidence import Observation, WorkingMemory
+from .evidence import Observation, Requirement, WorkingMemory
 from .learning import Episode, ExperienceStore
-from .recorder import Recorder
+from .recorder import DEFAULT_PAIR_MAX_AGE, Recorder
 from .tasks import Probe, Task
 
 
@@ -53,18 +54,11 @@ class _CommandDriver:
 
 
 @dataclass(frozen=True)
-class _Reading:
-    key: str
-    estimate: float
-    sample_id: str
-    captured_at: float
-
-
-@dataclass(frozen=True)
 class _Change:
-    at: float
+    captured_at: float
     key: str
     probe: Probe | None
+    invalidates: bool = True
 
 
 @dataclass
@@ -107,15 +101,17 @@ class Session:
         # Snapshot scoped rules at task binding. Disk I/O and new rule versions
         # cannot enter the live control loop halfway through a motion.
         events = {event for event, _ in task.invalidations} | {p.event for p in task.probes}
+        self._rule_scope = task.rule_scope
         self._invalidations = {
-            event: task.affected(event, store.active_rules(task.skill, context, event) if store else ())
+            event: task.affected(event, store.active_rules(task.skill, context, event, self._rule_scope)
+                                 if store else ())
             for event in events
         }
         self._estimate_keys = {probe.key for probe in task.probes}
         upstream_keys = {key for key, _ in task.dependencies}
         self._dependents = {key: task.closure({key}) - {key} for key in upstream_keys}
         self._ranges: dict[str, tuple[float, float, float]] = {}
-        self._trace: list[_Reading | _Change] = []
+        self._trace: list[Observation | _Change] = []
         self._trace_limit = trace_limit
         self._trace_truncated = False
         self._sealed = False
@@ -183,7 +179,7 @@ class Session:
         self._time(now)
         return self._monitor(now)
 
-    def _log(self, record: _Reading | _Change) -> None:
+    def _log(self, record: Observation | _Change) -> None:
         if len(self._trace) == self._trace_limit:
             self._trace_truncated = True
         else:
@@ -230,14 +226,14 @@ class Session:
                 affected = self._dependents.get(observation.key, ())
                 for key in affected:
                     self.memory.invalidate(self.subject, key, observation.captured_at)
-                for key in self._estimate_keys.intersection((observation.key, *affected)):
+                for key in self._estimate_keys.intersection(affected):
                     self._log(_Change(observation.captured_at, key, None))
             self._check_displacement(observation, now)
         except (ValueError, OverflowError) as error:
             return self._fail(str(error), now)
         decision = self._verify(now) if self._state.status == "verifying" else self._monitor(now)
-        if observation.estimate is not None and observation.value and observation.key in self._estimate_keys:
-            self._log(_Reading(observation.key, observation.estimate, observation.sample_id, observation.captured_at))
+        if observation.key in self._estimate_keys:
+            self._log(observation)
         return decision
 
     def event(self, name: str, at: float, now: float) -> Decision:
@@ -259,6 +255,8 @@ class Session:
             if key != confirmed_key:
                 self.memory.invalidate(self.subject, key, at)
         if confirmed_key is not None:
+            for key in self._estimate_keys.intersection(self._invalidations.get(name, ())) - {confirmed_key}:
+                self._log(_Change(at, key, None))
             return  # Displacement inferred from the new reading supplies no independent event.
         for requirement, event in self.task.drift_events:
             previous = self._ranges.get(requirement.key)
@@ -267,7 +265,7 @@ class Session:
         probes = {p.key: p for p in self.task.probes if p.event == name}
         affected = self._estimate_keys.intersection(self._invalidations.get(name, ()))
         for key in probes.keys() | affected:
-            self._log(_Change(at, key, probes.get(key)))
+            self._log(_Change(at, key, probes.get(key), key in affected))
 
     def advance(self, now: float) -> Decision:
         self._time(now)
@@ -343,20 +341,58 @@ class Session:
             outcomes = {run.outcome for run in used}
             return True, outcomes.pop() if len(outcomes) == 1 else "mixed"
 
-        recorder = Recorder(store, scene, split, self.task.skill, self.context, execution_lookup=outcome)
-        recorded = []
-        # A late event may have occurred between two earlier deliveries. Replay
-        # the completed trace on the measurement clock, independently of receipt order.
-        ordered = sorted(self._trace, key=lambda item: (item.captured_at, 1)
-                         if isinstance(item, _Reading) else (item.at, 0))
+        recorder = Recorder(store, scene, split, self.task.skill, self.context,
+                            rule_scope=self._rule_scope, execution_lookup=outcome)
         with store.batch():
-            for item in ordered:
-                if isinstance(item, _Reading):
-                    episode = recorder.measure(item.key, item.estimate, item.sample_id, item.captured_at)
-                    if episode is not None:
-                        recorded.append(episode)
-                elif item.probe is None:
-                    recorder.invalidate(item.key, item.at)
+            return self._replay_measurements(recorder)
+
+    def _replay_measurements(self, recorder: Recorder) -> tuple[Episode, ...]:
+        memory = WorkingMemory()
+        declared = [req for step in self.task.steps for req in (*step.move.requirements, *step.effects)]
+        declared.extend(req for req, _ in self.task.drift_events)
+        checks = {}
+        for key in self._estimate_keys:
+            rules = list(dict.fromkeys(req for req in declared if req.key == key))
+            if not any(req.max_drift is not None for req in rules):
+                tolerance = min(p.tolerance for p in self.task.probes if p.key == key)
+                rules.append(Requirement(key, DEFAULT_PAIR_MAX_AGE, max_drift=tolerance))
+            checks[key] = rules
+
+        recorded = []
+
+        def capture_group(item):
+            return item.captured_at, item.key
+
+        ordered = sorted(self._trace, key=capture_group)
+        for (at, key), group in groupby(ordered, key=capture_group):
+            observations = []
+            invalidated = False
+            for item in group:
+                if isinstance(item, Observation):
+                    observations.append(item)
+                    continue
+                if item.invalidates:
+                    memory.invalidate(self.subject, key, at)
+                    invalidated = True
+                if item.probe is None:
+                    recorder.invalidate(key, at)
                 else:
-                    recorder.event(item.probe.event, item.at, item.key, item.probe.tolerance)
+                    recorder.event(item.probe.event, at, key, item.probe.tolerance)
+            # Acquisitions at an invalidation cutoff cannot serve as either endpoint.
+            if invalidated or not observations:
+                continue
+            # All packets for this acquisition time are now available offline.
+            for obs in observations:
+                memory.observe(obs)
+            assessments = [memory.assess_recorded(self.subject, req, at, received_by=self._clock)
+                           for req in checks[key]]
+            if any(check.state != "supported" for check in assessments):
+                recorder.invalidate(key, at)
+                continue
+            sample = assessments[0].target_sample()
+            assert sample.estimate is not None
+            if sample.captured_at == at:
+                episode = recorder.measure(key, sample.estimate, sample.sample_id, at)
+                if episode is not None:
+                    recorded.append(episode)
         return tuple(recorded)

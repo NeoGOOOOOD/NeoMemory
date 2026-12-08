@@ -1,6 +1,8 @@
 """Declarative task knowledge shared by the planner, executor and event handler."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+import json
 from math import isfinite
 
 from .control import Segment
@@ -37,8 +39,12 @@ class Task:
     drift_events: tuple[tuple[Requirement, str], ...] = ()
     # (upstream fact, dependent fact); invalidation propagates along these edges.
     dependencies: tuple[tuple[str, str], ...] = ()
+    # Bump when the meaning of inputs changes outside this declaration (e.g. calibration).
+    revision: str = ""
 
     def __post_init__(self):
+        if not isinstance(self.revision, str):
+            raise ValueError("revision must be a string")
         if not self.skill or not self.instruction or not self.steps:
             raise ValueError("A task needs a name, an instruction and at least one step")
         if any(not step.effects for step in self.steps):
@@ -53,6 +59,14 @@ class Task:
         for upstream, downstream in self.dependencies:
             if not isinstance(upstream, str) or not upstream.strip() or not isinstance(downstream, str) or not downstream.strip():
                 raise ValueError("Dependency names must be nonempty strings")
+
+    @property
+    def rule_scope(self) -> str:
+        """Identify the declaration used to collect and apply experience."""
+        definition = asdict(self)
+        del definition["instruction"]  # A display label has no decision semantics.
+        encoded = json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()
+        return sha256(encoded).hexdigest()
 
     def affected(self, event: str, learned: tuple[str, ...] = ()) -> frozenset[str]:
         roots = {key for name, key in self.invalidations if name == event}

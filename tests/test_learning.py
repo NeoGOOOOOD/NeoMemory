@@ -11,7 +11,7 @@ RULE = Candidate("move", "corridor", "occlusion", "clearance")
 
 
 def observation(scene, split="train", **changes):
-    episode = Episode(scene, scene, split, *astuple(RULE),
+    episode = Episode(scene, scene, split, RULE.skill, RULE.context, RULE.event, RULE.key,
                       before_error=0.5, tolerance=0.2,
                       executed=False, outcome="unknown",
                       before_sample=f"{scene}/old", after_sample=f"{scene}/recheck")

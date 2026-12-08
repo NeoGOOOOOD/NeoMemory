@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from .evidence import Observation
-from .learning import Candidate, ExperienceStore
+from .learning import ExperienceStore
 from .runtime import Session
 from .tasks import LIBRARY
 
@@ -84,11 +84,11 @@ def _learn(store):
     if not episodes:
         raise RuntimeError("Demonstration produced no measured episodes")
     first = episodes[0]
-    candidate = Candidate(first.skill, first.context, first.event, first.key)
+    candidate = first.candidate
     decision = store.promote(candidate)
     return {
         "promoted": decision.accepted, "reason": decision.reason,
-        "active_keys": list(store.active_rules(first.skill, first.context, first.event)),
+        "active_keys": list(store.active_rules(first.skill, first.context, first.event, first.rule_scope)),
         "episodes": [
             {"scene": ep.scene, "split": ep.split, "before_error_m": ep.before_error,
              "tolerance_m": ep.tolerance, "outcome": ep.outcome,
